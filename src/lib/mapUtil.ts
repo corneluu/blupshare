@@ -11,9 +11,11 @@ export function haversineM(a: LngLat, b: LngLat) {
 export const fmtDist = (m: number) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`)
 export const walkMin = (m: number) => Math.max(1, Math.round(m / (5000 / 60))) // 5 km/h
 
-export function fitPoints(map: MlMap, pts: LngLat[], maxZoom = 15) {
+// everyone close together (e.g. all in the mall): zoom in closer, so indoor mode can show floors
+export function fitPoints(map: MlMap, pts: LngLat[], maxZoom?: number) {
   if (!pts.length) return
   const b = new LngLatBounds()
   pts.forEach((p) => b.extend([p.lng, p.lat]))
+  maxZoom ??= haversineM(b.getSouthWest(), b.getNorthEast()) < 400 ? 17.5 : 15
   map.fitBounds(b, { padding: { top: 90, bottom: 300, left: 50, right: 70 }, maxZoom, duration: 600 })
 }

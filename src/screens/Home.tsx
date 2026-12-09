@@ -10,7 +10,10 @@ import { REACTIONS, isExpired, type Loc, type Meeting, type Member, type MyMembe
 import { activity } from '../lib/activity'
 import { fitPoints, fmtDist, haversineM, walkMin } from '../lib/mapUtil'
 import { styleUrl, useMapPrefs } from '../lib/mapPrefs'
-import { useGeoSharing } from '../lib/useGeoSharing'
+import { useGeoSharing, type IndoorFix } from '../lib/useGeoSharing'
+import { useIndoor, type IndoorFriend } from '../lib/indoor/useIndoor'
+import { useNav } from '../lib/indoor/useNav'
+import IndoorPanel from '../components/IndoorPanel'
 import MapView, { type Accuracy, type Pin } from '../components/MapView'
 import MapControls from '../components/MapControls'
 import MapSheet from '../components/MapSheet'
@@ -51,7 +54,7 @@ export default function Home({ session, dark, setDark }: Props) {
   const [prefs, setPref] = useMapPrefs()
   const [threeD, setThreeD] = useState(false)
   const [picking, setPicking] = useState(false)
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(() => read('blup-panel') === '1') // closed by default: more map
   const [consent, setConsent] = useState(() => read('blup-consent') === '1')
   const [now, setNow] = useState(() => Date.now())
   const mapRef = useRef<MlMap | null>(null)
@@ -77,13 +80,16 @@ export default function Home({ session, dark, setDark }: Props) {
   const loadCircle = useCallback(
     async (id: string) => {
       const [m, mp] = await Promise.all([
-        db.from('memberships').select('user_id, role, sharing_enabled, profiles(*)').eq('circle_id', id),  // profiles(*): still loads if migration 002 isn't applied yet
+        db.from('memberships').select('user_id, role, sharing_enabled, profiles(*)').eq('circle_id', id), // profiles(*): still loads if migration 002 isn't applied yet
         db.from('meeting_points').select('*').eq('circle_id', id).maybeSingle(),
       ])
       if (m.error) return fail(m.error)
       const list = m.data as unknown as Member[]
       memberIds.current = new Set(list.map((x) => x.user_id))
-      const l = await db.from('locations').select('*').in('user_id', [...memberIds.current])
+      const l = await db
+        .from('locations')
+        .select('*')
+        .in('user_id', [...memberIds.current])
       if (l.error) return fail(l.error)
       setMembers(list)
       setMeeting(mp.data as Meeting | null)
@@ -145,14 +151,23 @@ export default function Home({ session, dark, setDark }: Props) {
   useEffect(() => {
     const ch = db
       .channel(`reactions-${uid}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'reactions', filter: `to_user=eq.${uid}` }, (p) => {
-        const r = p.new as Reaction
-        if (!REACTIONS.includes(r.emoji)) return
-        const name = membersRef.current.find((m) => m.user_id === r.from_user)?.profiles?.display_name
-        toast(name ? `${name}: ${r.emoji}` : r.emoji)
-        burstRef.current?.(r.from_user, r.emoji)
-        if (vibrateRef.current) navigator.vibrate?.(60)
-      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'reactions',
+          filter: `to_user=eq.${uid}`,
+        },
+        (p) => {
+          const r = p.new as Reaction
+          if (!REACTIONS.includes(r.emoji)) return
+          const name = membersRef.current.find((m) => m.user_id === r.from_user)?.profiles?.display_name
+          toast(name ? `${name}: ${r.emoji}` : r.emoji)
+          burstRef.current?.(r.from_user, r.emoji)
+          if (vibrateRef.current) navigator.vibrate?.(60)
+        },
+      )
       .subscribe()
     return () => {
       db.removeChannel(ch)
@@ -192,7 +207,10 @@ export default function Home({ session, dark, setDark }: Props) {
   }, [joinCircle])
 
   async function createCircle(name: string, nightOut: boolean) {
-    const { data, error } = await db.rpc('create_circle', { p_name: name, p_night_out: nightOut })
+    const { data, error } = await db.rpc('create_circle', {
+      p_name: name,
+      p_night_out: nightOut,
+    })
     if (error) return fail(error)
     setSelectedId((data as { id: string }).id)
     setSheet(null)
@@ -216,7 +234,40 @@ export default function Home({ session, dark, setDark }: Props) {
   const sharingActive = consent && !!mine?.some((m) => m.sharing_enabled && !isExpired(m.circles, now))
   // until my profile has loaded, assume the privacy-safe answer: don't send speed
   const myShowActivity = members.find((m) => m.user_id === uid)?.profiles?.show_activity ?? false
-  const geo = useGeoSharing(sharingActive, uid, myShowActivity)
+  // indoor: my "Sunt la X" spot is decided by useIndoor (it needs GPS), then fed back into the sender
+  const [indoorFix, setIndoorFix] = useState<IndoorFix | null>(null)
+  const geo = useGeoSharing(sharingActive, uid, myShowActivity, indoorFix)
+  const indoorFriends: IndoorFriend[] = useMemo(
+    () =>
+      members.flatMap((m) => {
+        const l = locs[m.user_id]
+        if (m.user_id === uid || !l || expired || !m.sharing_enabled) return []
+        return [
+          {
+            id: m.user_id,
+            name: m.profiles?.display_name || '?',
+            lat: l.lat,
+            lng: l.lng,
+            venue: l.venue,
+            floor: l.floor,
+          },
+        ]
+      }),
+    [members, locs, uid, expired],
+  )
+  const indoor = useIndoor({
+    mapRef,
+    gps: geo.gps,
+    friends: indoorFriends,
+    dark,
+    threeD,
+  })
+  const nav = useNav(indoor)
+  const fixKey = indoor.me ? `${indoor.me.venue}|${indoor.me.floor}|${indoor.me.lat}|${indoor.me.lng}|${indoor.me.acc ?? ''}` : ''
+  useEffect(() => {
+    const m = indoor.me
+    setIndoorFix(m ? { lat: m.lat, lng: m.lng, venue: m.venue, floor: m.floor, t: m.t, acc: m.acc } : null)
+  }, [fixKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const sharingHere = consent && !!current?.sharing_enabled && !expired
 
   useEffect(() => {
@@ -266,6 +317,16 @@ export default function Home({ session, dark, setDark }: Props) {
   }
 
   // ─── PINS ───
+  // in indoor mode: a floor badge on everyone in the venue; people on another floor are dimmed
+  const { venue: iVenue, active: iActive, floor: iFloor, floorName } = indoor
+  const indoorTag = useCallback(
+    (l: { venue?: string | null; floor?: string | null }) => {
+      if (!iActive || !iVenue || l.venue !== iVenue.id) return {}
+      const name = floorName(l.floor)
+      return name ? { floorTag: name.slice(0, 1), dim: l.floor !== iFloor } : {}
+    },
+    [iActive, iVenue, iFloor, floorName],
+  )
   const pins: Pin[] = useMemo(
     () =>
       members.flatMap((m) => {
@@ -286,17 +347,18 @@ export default function Home({ session, dark, setDark }: Props) {
             emoji: m.profiles?.emoji ?? null,
             // never show a badge (not even the sleepy one) for someone who turned activity off
             activity: (m.profiles?.show_activity ?? true) ? activity(l.updated_at, l.speed, now) : null,
-            ago: isMe ? t('agoNow') : ago(l.updated_at, now, t),
+            ago: isMe ? '' : ago(l.updated_at, now, t).replace(t('agoNow'), ''), // only say how old it is when it's old
             isMe,
             stale: !isMe && now - Date.parse(l.updated_at) > STALE_MS,
+            ...indoorTag(l),
           },
         ]
       }),
-    [members, locs, geo.me, uid, expired, now, t],
+    [members, locs, geo.me, uid, expired, now, t, indoorTag],
   )
 
   function centerOnMe() {
-    if (geo.me) mapRef.current?.flyTo({ center: [geo.me.lng, geo.me.lat], zoom: 15 })
+    if (geo.me) focusOn(uid)
   }
 
   const accuracy: Accuracy | null = useMemo(() => (geo.me ? { lat: geo.me.lat, lng: geo.me.lng, r: geo.me.accuracy } : null), [geo.me])
@@ -315,6 +377,16 @@ export default function Home({ session, dark, setDark }: Props) {
       ),
     [members, uid],
   )
+  // a friend inside the mall: zoom in far enough for indoor mode and show their floor
+  function focusOn(id: string) {
+    const p = pins.find((x) => x.id === id)
+    if (!p) return
+    const l = id === uid ? geo.me : locs[id]
+    const inMall = !!l?.floor && l.venue === indoor.venue?.id
+    if (inMall) indoor.setFloor(l!.floor!)
+    mapRef.current?.flyTo({ center: [p.lng, p.lat], zoom: inMall ? 18.3 : 16 })
+  }
+
   const friends: Friend[] = sorted.map((m) => {
     const p = pins.find((x) => x.id === m.user_id)
     const name = m.profiles?.display_name || '?'
@@ -338,14 +410,21 @@ export default function Home({ session, dark, setDark }: Props) {
         styleUrl={styleUrl(prefs.style, dark)}
         threeD={threeD}
         showNames={prefs.names}
-        accuracy={prefs.acc ? accuracy : null}
+        accuracy={prefs.acc || nav.view.tracking ? accuracy : null}
         picking={picking}
         onPick={setMeetingAt}
         onReact={react}
         fitKey={circleId}
         mapRef={mapRef}
         burstRef={burstRef}
+        indoor={nav.mapView}
+        onPinTap={(id) => {
+          const l = id === uid ? geo.me : locs[id]
+          if (indoor.active && l?.floor && l.venue === indoor.venue?.id && l.floor !== indoor.floor) indoor.setFloor(l.floor)
+        }}
       />
+
+      {indoor.active && <IndoorPanel indoor={indoor} nav={nav} />}
 
       <div className="pointer-events-none absolute top-[calc(max(env(safe-area-inset-top),12px)+64px)] right-3">
         <MapControls
@@ -390,14 +469,15 @@ export default function Home({ session, dark, setDark }: Props) {
 
       {current && (
         <section className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2 p-3 pb-[max(env(safe-area-inset-bottom),12px)]">
-          <FriendsRow
-            items={friends}
-            label={t('friends')}
-            onPick={(id) => {
-              const p = pins.find((x) => x.id === id)
-              if (p) mapRef.current?.flyTo({ center: [p.lng, p.lat], zoom: 16 })
-            }}
-          />
+          {!expanded && (
+            <FriendsRow
+              items={friends.filter((f) => f.id !== uid)} // me: the centre button already does that
+              label={t('friends')}
+              onPick={(id) => {
+                focusOn(id)
+              }}
+            />
+          )}
 
           <div className="pointer-events-auto w-full rounded-3xl bg-[var(--surface)] p-4 shadow-xl sm:mx-auto sm:max-w-md">
             <div className="flex items-center gap-3">
@@ -411,7 +491,13 @@ export default function Home({ session, dark, setDark }: Props) {
                   {current.circles.expires_at && ` · ${expired ? t('expired') : t('expiresIn', { t: timeLeft(current.circles.expires_at, now) })}`}
                 </p>
                 {prefs.dist && meetInfo != null && (
-                  <p className="text-xs font-semibold text-[var(--accent)]">📍 {t('walkMin', { d: fmtDist(meetInfo), n: walkMin(meetInfo) })}</p>
+                  <p className="text-xs font-semibold text-[var(--accent)]">
+                    📍{' '}
+                    {t('walkMin', {
+                      d: fmtDist(meetInfo),
+                      n: walkMin(meetInfo),
+                    })}
+                  </p>
                 )}
               </div>
               {!expired && (
@@ -427,7 +513,10 @@ export default function Home({ session, dark, setDark }: Props) {
                 </button>
               )}
               <button
-                onClick={() => setExpanded(!expanded)}
+                onClick={() => {
+                  write('blup-panel', expanded ? '0' : '1')
+                  setExpanded(!expanded)
+                }}
                 aria-label={t('close')}
                 aria-expanded={expanded}
                 className="grid size-10 place-items-center rounded-full text-[var(--muted)] hover:bg-[var(--accent-soft)]"
@@ -450,14 +539,15 @@ export default function Home({ session, dark, setDark }: Props) {
                         <button
                           disabled={!pins.some((p) => p.id === m.user_id)}
                           onClick={() => {
-                            const p = pins.find((x) => x.id === m.user_id)
-                            if (p) mapRef.current?.flyTo({ center: [p.lng, p.lat], zoom: 16 })
+                            focusOn(m.user_id)
                           }}
                           className="flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 text-left transition enabled:hover:bg-[var(--accent-soft)]"
                         >
                           <span
                             className="grid size-8 shrink-0 place-items-center rounded-full text-sm font-bold text-[#0a1128]"
-                            style={{ background: m.profiles?.color ?? '#38BDF8' }}
+                            style={{
+                              background: m.profiles?.color ?? '#38BDF8',
+                            }}
                           >
                             {m.profiles?.emoji || (m.profiles?.display_name || '?').slice(0, 1).toUpperCase()}
                           </span>

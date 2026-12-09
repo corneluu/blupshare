@@ -12,7 +12,16 @@ export type Member = {
   sharing_enabled: boolean
   profiles: { display_name: string; color: string; avatar_url: string | null; emoji: string | null; show_activity: boolean } | null
 }
-export type Loc = { user_id: string; lat: number; lng: number; accuracy: number | null; speed: number | null; updated_at: string }
+export type Loc = {
+  user_id: string
+  lat: number
+  lng: number
+  accuracy: number | null
+  speed: number | null
+  updated_at: string
+  venue?: string | null // migration 003: set while someone picked "Sunt la X" inside a venue
+  floor?: string | null
+}
 export type Meeting = { circle_id: string; lat: number; lng: number; label: string | null }
 
 export const isExpired = (c: Circle, now: number) => !!c.expires_at && Date.parse(c.expires_at) <= now

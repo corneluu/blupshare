@@ -7,6 +7,7 @@ import type { Meeting } from '../lib/types'
 import { cluster, zoomLevel } from '../lib/cluster'
 import { fitPoints } from '../lib/mapUtil'
 import ReactionPopover from './ReactionPopover'
+import { syncIndoor, type IndoorView } from '../lib/indoor/layers'
 
 // MapLibre 6 looks for its worker next to its own file, which bundling breaks
 setWorkerUrl(workerUrl)
@@ -26,6 +27,8 @@ export type Pin = {
   ago: string
   isMe: boolean
   stale: boolean
+  floorTag?: string | null // indoor: short floor name shown on the pin
+  dim?: boolean // indoor: on another floor than the one shown
 }
 export type Accuracy = { lat: number; lng: number; r: number }
 
@@ -42,6 +45,8 @@ type Props = {
   fitKey: string | undefined // fit to pins once per circle
   mapRef: RefObject<MlMap | null>
   burstRef: MutableRefObject<((fromId: string, emoji: string) => void) | null>
+  indoor?: IndoorView | null
+  onPinTap?: (id: string) => void
 }
 
 const face = (p: Pin) => p.emoji || p.initial
@@ -52,7 +57,11 @@ function pinEl() {
   el.className = 'blup-pin'
   const bubble = document.createElement('div')
   bubble.className = 'blup-bubble'
-  bubble.append(document.createElement('span'), Object.assign(document.createElement('i'), { className: 'blup-badge' }))
+  bubble.append(
+    document.createElement('span'),
+    Object.assign(document.createElement('i'), { className: 'blup-badge' }),
+    Object.assign(document.createElement('i'), { className: 'blup-floor' }),
+  )
   const tag = document.createElement('div')
   tag.className = 'blup-tag'
   tag.append(document.createElement('b'), document.createElement('small'))
@@ -101,7 +110,7 @@ function apply3D(map: MlMap, on: boolean) {
   )
 }
 
-export default function MapView({ pins, meeting, styleUrl, threeD, showNames, accuracy, picking, onPick, onReact, fitKey, mapRef, burstRef }: Props) {
+export default function MapView({ pins, meeting, styleUrl, threeD, showNames, accuracy, picking, onPick, onReact, fitKey, mapRef, burstRef, indoor = null, onPinTap }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const markers = useRef(new Map<string, Marker>())
   const groups = useRef(new Map<string, Marker>())
@@ -116,11 +125,15 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
   const threeRef = useRef(threeD)
   const styleRef = useRef(styleUrl)
   const pick = useRef({ picking, onPick })
+  const indoorRef = useRef(indoor)
+  const tapRef = useRef(onPinTap)
   const [sel, setSel] = useState<string | null>(null)
   const popEl = useMemo(() => Object.assign(document.createElement('div'), { className: 'blup-pop' }), [])
 
   useEffect(() => {
     pick.current = { picking, onPick }
+    indoorRef.current = indoor
+    tapRef.current = onPinTap
     threeRef.current = threeD
     accRef.current = accuracy
   })
@@ -150,7 +163,10 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
       setSel(null)
       if (pick.current.picking) pick.current.onPick(e.lngLat.lat, e.lngLat.lng)
     }
-    const onStyle = () => apply3D(map, threeRef.current)
+    const onStyle = () => {
+      apply3D(map, threeRef.current)
+      syncIndoor(map, indoorRef.current)
+    }
     const onMoved = () => recompute.current()
     const onZoom = () => {
       applyZoom()
@@ -249,6 +265,7 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
     map.on('zoomend', onMoved)
     applyZoom()
     mapRef.current = map
+    if (import.meta.env.DEV) (window as unknown as { __blupMap?: MlMap }).__blupMap = map // headless screenshots
 
     const all = markers.current
     const grp = groups.current
@@ -290,6 +307,11 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
   }, [threeD, mapRef])
 
   useEffect(() => {
+    const map = mapRef.current
+    if (map) syncIndoor(map, indoor)
+  }, [indoor, threeD, mapRef])
+
+  useEffect(() => {
     if (box.current) box.current.dataset.names = showNames ? '1' : '0'
   }, [showNames])
 
@@ -315,6 +337,7 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
         const el = pinEl()
         el.addEventListener('click', () => {
           const cur = pinsRef.current.find((x) => x.id === p.id)
+          if (cur) tapRef.current?.(cur.id)
           if (cur && !cur.isMe) setSel((s) => (s === p.id ? null : p.id))
         })
         m = new Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(map)
@@ -324,10 +347,12 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
       const el = m.getElement()
       el.classList.toggle('me', p.isMe)
       el.classList.toggle('stale', p.stale)
+      el.classList.toggle('dim', !!p.dim)
       const [bubble, tag] = el.children as unknown as [HTMLElement, HTMLElement]
       bubble.style.setProperty('--c', p.color)
       bubble.children[0].textContent = face(p)
       bubble.children[1].textContent = p.activity ?? ''
+      bubble.children[2].textContent = p.floorTag ?? ''
       tag.children[0].textContent = p.label
       tag.children[1].textContent = p.ago
     }
@@ -377,7 +402,7 @@ export default function MapView({ pins, meeting, styleUrl, threeD, showNames, ac
 
   // maplibre-gl.css forces position:relative on the map element, so the positioning lives on a wrapper
   return (
-    <div className="absolute inset-0">
+    <div className="absolute inset-0 isolate">
       <div ref={box} className="h-full w-full" />
       {selPin &&
         createPortal(

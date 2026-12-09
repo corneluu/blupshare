@@ -180,6 +180,9 @@ button {
 [data-lvl='2'] .blup-tag small {
   display: block;
 }
+[data-lvl='2'] .blup-tag small:empty {
+  display: none;
+}
 [data-names='0'][data-lvl] .blup-tag {
   display: none;
 }
@@ -270,4 +273,29 @@ button {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ─── indoor mode ─── */
+.blup-floor {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  display: grid;
+  place-items: center;
+  min-width: calc(var(--pin) * 0.42);
+  height: calc(var(--pin) * 0.42);
+  padding: 0 3px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.3);
+  font: normal 800 calc(var(--pin) * 0.22) / 1 Inter, system-ui, sans-serif;
+}
+.blup-floor:empty {
+  display: none;
+}
+/* on the children: MapLibre sets its own inline opacity on the marker element */
+.blup-pin.dim > * {
+  opacity: 0.45;
+  filter: grayscale(0.6);
 }

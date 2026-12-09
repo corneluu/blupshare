@@ -8,11 +8,11 @@ export default function FriendsRow({ items, label, onPick }: { items: Friend[]; 
           <button
             disabled={f.disabled}
             onClick={() => onPick(f.id)}
-            className="flex min-h-[4.5rem] w-20 flex-col items-center gap-0.5 rounded-2xl bg-[var(--surface)] px-1 py-1.5 shadow-md transition enabled:active:scale-95 disabled:opacity-50 disabled:grayscale"
+            className="flex min-h-11 max-w-36 items-center gap-2 rounded-full bg-[var(--surface)] py-1 pr-3.5 pl-1 shadow-md transition enabled:active:scale-95 disabled:opacity-50 disabled:grayscale"
           >
             <span className="relative">
               <span
-                className="grid size-10 place-items-center rounded-full border-[3px] bg-[var(--surface)] text-xl font-extrabold"
+                className="grid size-9 place-items-center rounded-full border-[3px] bg-[var(--surface)] text-lg font-extrabold"
                 style={{ borderColor: f.color }}
               >
                 {f.face}
@@ -21,8 +21,10 @@ export default function FriendsRow({ items, label, onPick }: { items: Friend[]; 
                 <span className="absolute -right-1.5 -bottom-1 grid size-5 place-items-center rounded-full bg-[var(--surface)] text-[11px] shadow">{f.activity}</span>
               )}
             </span>
-            <span className="w-full truncate text-xs font-bold">{f.name}</span>
-            <span className="w-full truncate text-[10px] text-[var(--muted)]">{f.status}</span>
+            <span className="flex min-w-0 flex-col text-left leading-tight">
+              <span className="truncate text-xs font-bold">{f.name}</span>
+              <span className="truncate text-[10px] text-[var(--muted)]">{f.status}</span>
+            </span>
           </button>
         </li>
       ))}
